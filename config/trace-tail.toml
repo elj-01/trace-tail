@@ -1,0 +1,12 @@
+# Display settings for trace-tail.
+
+[display]
+max_message = 160
+color = false
+separator = "  "
+
+[fields]
+names = "service,trace_id,latency_ms"
+
+[filter]
+min_level = "info"
