@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ROOT_DIR=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
+DEFAULT_CONFIG="$ROOT_DIR/config/trace-tail.toml"
+FORMATTER="$ROOT_DIR/lib/tracefmt.awk"
+
+usage() {
+  cat <<'USAGE'
+Usage: trace-tail [options] [file ...]
+
+Pretty-print JSONL trace records without jq.
+
+Options:
+  -c, --config FILE      Load TOML settings from FILE
+  -l, --level LEVEL      Minimum level (trace, debug, info, warn, error, fatal)
+  -f, --fields LIST      Comma-separated fields to print
+  -m, --max-message N    Clip messages longer than N characters
+      --color            Enable ANSI level colors
+  -h, --help             Show this help
+      --version          Show version
+USAGE
+}
+
+version() {
+  printf '%s\n' "trace-tail 0.1.0"
+}
+
+die() {
+  printf 'trace-tail: %s\n' "$*" >&2
+  exit 2
+}
+
+config_get() {
+  local key="$1"
+  local fallback="$2"
+  local file="$3"
+  local value
+
+  if [[ ! -f "$file" ]]; then
+    printf '%s\n' "$fallback"
+    return
+  fi
+
+  value=$(grep -E "^[[:space:]]*${key}[[:space:]]*=" "$file" | head -n 1 | sed -e 's/^[^=]*=[[:space:]]*//' -e 's/[[:space:]]*#.*$//' -e 's/^"//' -e 's/"$//')
+  if [[ -z "$value" ]]; then
+    printf '%s\n' "$fallback"
+  else
+    printf '%s\n' "$value"
+  fi
+}
+
+config="$DEFAULT_CONFIG"
+min_level="info"
+field_names="service,trace_id,latency_ms"
+max_message="160"
+color="false"
+separator="  "
+level_set=0
+fields_set=0
+max_set=0
+color_set=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -c|--config)
+      [[ $# -ge 2 ]] || die "missing value for $1"
+      config="$2"
+      shift 2
+      ;;
+    -l|--level)
+      [[ $# -ge 2 ]] || die "missing value for $1"
+      min_level="$2"
+      level_set=1
+      shift 2
+      ;;
+    -f|--fields)
+      [[ $# -ge 2 ]] || die "missing value for $1"
+      field_names="$2"
+      fields_set=1
+      shift 2
+      ;;
+    -m|--max-message)
+      [[ $# -ge 2 ]] || die "missing value for $1"
+      max_message="$2"
+      max_set=1
+      shift 2
+      ;;
+    --color)
+      color="true"
+      color_set=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --version)
+      version
+      exit 0
+      ;;
+    --)
+      shift
+      break
+      ;;
+    -*)
+      die "unknown option: $1"
+      ;;
+    *)
+      break
+      ;;
+  esac
+done
+
+min_level=$(printf '%s' "$min_level" | tr '[:upper:]' '[:lower:]')
+case "$min_level" in
+  trace|debug|info|warn|error|fatal) ;;
+  *) die "invalid level: $min_level" ;;
+esac
+
+[[ "$max_message" =~ ^[0-9]+$ ]] || die "max-message must be a positive integer"
+(( max_message > 0 )) || die "max-message must be a positive integer"
+[[ -n "$field_names" ]] || die "fields list must not be empty"
+[[ -f "$FORMATTER" ]] || die "formatter not found: $FORMATTER"
+[[ -f "$config" ]] || die "configuration not found: $config"
+
+configured_level=$(config_get min_level "$min_level" "$config")
+configured_fields=$(config_get names "$field_names" "$config")
+configured_max=$(config_get max_message "$max_message" "$config")
+configured_color=$(config_get color "$color" "$config")
+configured_sep=$(config_get separator "$separator" "$config")
+
+if (( level_set == 0 )); then min_level="$configured_level"; fi
+if (( fields_set == 0 )); then field_names="$configured_fields"; fi
+if (( max_set == 0 )); then max_message="$configured_max"; fi
+if (( color_set == 0 )); then color="$configured_color"; fi
+if [[ -n "$configured_sep" ]]; then separator="$configured_sep"; fi
+
+min_level=$(printf '%s' "$min_level" | tr '[:upper:]' '[:lower:]')
+case "$min_level" in
+  trace|debug|info|warn|error|fatal) ;;
+  *) die "invalid level in config: $min_level" ;;
+esac
+
+case "$color" in
+  true|false) ;;
+  *) die "display.color must be true or false" ;;
+esac
+
+[[ "$max_message" =~ ^[0-9]+$ ]] || die "display.max_message must be a positive integer"
+(( max_message > 0 )) || die "display.max_message must be a positive integer"
+
+awk -v min_level="$min_level" -v field_names="$field_names" -v max_message="$max_message" -v use_color="$color" -v separator="$separator" -f "$FORMATTER" "$@"
